@@ -56,7 +56,7 @@ godot --headless --path . --script res://scripts/sim.gd
 
 ## 字体
 
-界面使用 **思源宋体 SC**（Source Han Serif SC），SIL Open Font License 1.1，许可证见 [`assets/fonts/OFL.txt`](assets/fonts/OFL.txt)。
+界面使用 **思源宋体 SC** 的子集，按 SIL OFL 1.1 的要求改名为 `Heishuigu Serif`，许可证见 [`assets/fonts/OFL.txt`](assets/fonts/OFL.txt)。
 
 ## 许可
 

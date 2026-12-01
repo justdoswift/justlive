@@ -1,0 +1,11 @@
+# Godot
+.godot/
+export/
+dist/
+*.tmp
+
+# Amp / local scratch
+.amp/
+
+# macOS
+.DS_Store

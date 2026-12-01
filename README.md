@@ -22,7 +22,7 @@ Godot 4.7 · MIT · 中文
 
 ### 下载
 
-[**Releases**](https://github.com/justdoswift/justlive/releases/latest) 里的 macOS 包是**未签名**的：解压后右键点 `黑水谷.app` → 打开。第一次会被 Gatekeeper 拦一下，属正常。
+[**Releases**](https://github.com/justdoswift/justlive/releases/latest) 里的 macOS DMG：打开后把 `黑水谷.app` 拖进 Applications。已签名并公证，双击即可打开。
 
 ### 从源码
 

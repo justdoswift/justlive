@@ -5,6 +5,7 @@ extends Control
 
 const Game := preload("res://scripts/game.gd")
 const PixelIcon := preload("res://scripts/pixel_icon.gd")
+const ExpeditionMap := preload("res://scripts/expedition_map.gd")
 
 const BG := Color("#070609")
 const TOP_BG := Color("#121016")
@@ -146,6 +147,19 @@ var flash := {}
 var castle_view: Control
 var training_view: Control
 var hunt_view: Control
+var expedition_view: Control
+var exp_map: Control
+var exp_card: VBoxContainer
+var exp_food: Label
+var exp_progress: Label
+var exp_supply: Label
+var exp_hint: Label
+var exp_stamp := ""
+var exp_choice_buttons: Array[Button] = []
+var exp_choice_data: Array[Dictionary] = []
+var exp_advance: Button
+var exp_advance_cost := false
+var exp_start: Button
 var hunt_rate: Label
 var hunt_level: Label
 var hunt_next: Label
@@ -331,6 +345,7 @@ func _build_ui() -> void:
 	_build_castle()
 	_build_training()
 	_build_hunt()
+	_build_expedition()
 
 func _build_top() -> void:
 	var bar := Panel.new()
@@ -1086,6 +1101,229 @@ func _on_upgrade_hunt() -> void:
 func _on_back_castle() -> void:
 	_show_view("castle")
 
+func _vspacer() -> Control:
+	var c := Control.new()
+	c.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return c
+
+func _build_expedition() -> void:
+	expedition_view = Control.new()
+	expedition_view.set_anchors_preset(Control.PRESET_FULL_RECT)
+	content.add_child(expedition_view)
+
+	var m := MarginContainer.new()
+	m.set_anchors_preset(Control.PRESET_FULL_RECT)
+	m.add_theme_constant_override("margin_left", 24)
+	m.add_theme_constant_override("margin_top", 12)
+	m.add_theme_constant_override("margin_right", 16)
+	m.add_theme_constant_override("margin_bottom", 12)
+	expedition_view.add_child(m)
+
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 10)
+	m.add_child(col)
+
+	var top := HBoxContainer.new()
+	top.custom_minimum_size = Vector2(0, 26)
+	col.add_child(top)
+	var back := _make_button("← 返回城堡", 10)
+	back.flat = true
+	back.pressed.connect(_on_exp_back)
+	top.add_child(back)
+	top.add_child(_spacer())
+	var title := _label("出 征 · 黑 水 沼 地", 12, Color("#c9b791"))
+	title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	top.add_child(title)
+	top.add_child(_spacer())
+	exp_food = _label("", 11, Color("#cbbd9f"))
+	exp_food.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	top.add_child(exp_food)
+
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 16)
+	h.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	col.add_child(h)
+
+	var map_panel := PanelContainer.new()
+	map_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	map_panel.add_theme_stylebox_override("panel", _panel(PANEL2, LINE, 1, 18, 14, 18, 14))
+	h.add_child(map_panel)
+
+	var mcol := VBoxContainer.new()
+	mcol.add_theme_constant_override("separation", 8)
+	map_panel.add_child(mcol)
+
+	var mhead := HBoxContainer.new()
+	mhead.add_theme_constant_override("separation", 8)
+	mcol.add_child(mhead)
+	mhead.add_child(_label("◆　黑 水 沼 地", 12, Color("#c9b791")))
+	mhead.add_child(_spacer())
+	mhead.add_child(_label("第 一 章 · 狼 群", 9, GOLD_DIM))
+
+	exp_progress = _label("", 9, FAINT)
+	mcol.add_child(exp_progress)
+
+	exp_map = ExpeditionMap.new()
+	exp_map.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	exp_map.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	exp_map.custom_minimum_size = Vector2(0, 420)
+	exp_map.setup(game.expedition_nodes())
+	mcol.add_child(exp_map)
+
+	var side := PanelContainer.new()
+	side.custom_minimum_size = Vector2(380, 0)
+	side.add_theme_stylebox_override("panel", _panel(Color("#1b1713"), Color("#4a3d2b"), 1, 18, 16, 18, 16))
+	h.add_child(side)
+
+	var side_col := VBoxContainer.new()
+	side_col.add_theme_constant_override("separation", 8)
+	side.add_child(side_col)
+
+	exp_card = VBoxContainer.new()
+	exp_card.add_theme_constant_override("separation", 10)
+	exp_card.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	side_col.add_child(exp_card)
+
+	side_col.add_child(_hline(Color("#3b3122")))
+	side_col.add_child(_label("队 伍　你 · 佛雷德", 9, TEXT_DIM))
+	side_col.add_child(_label("随 行　小白 · 小灰 · 小胖", 9, TEXT_DIM))
+	exp_supply = _label("补 给　食物 0", 9, TEXT_DIM)
+	side_col.add_child(exp_supply)
+
+	var hint_row := HBoxContainer.new()
+	hint_row.custom_minimum_size = Vector2(0, 22)
+	col.add_child(hint_row)
+	exp_hint = _label("", 10, FAINT)
+	hint_row.add_child(exp_hint)
+
+func _refresh_expedition(net: float) -> void:
+	exp_map.set_state(game.expedition_node, game.expedition_active)
+	exp_food.text = "食物 %s" % _num(game.food)
+	exp_supply.text = "补 给　食物 %s" % _num(game.food)
+	var total := game.expedition_nodes().size()
+	var seen := (game.expedition_node + 1) if game.expedition_active else 1
+	exp_progress.text = "已探明 %d / %d · 每程 -%d 食物" % [mini(seen, total), total, int(game.expedition_step_cost())]
+
+	var stamp := "%s|%d|%s|%s|%s" % [game.expedition_active, game.expedition_node, game.expedition_resolved, game.expedition_result, game.expedition_last_result]
+	if stamp != exp_stamp:
+		exp_stamp = stamp
+		_rebuild_exp_card()
+
+	for i in exp_choice_buttons.size():
+		exp_choice_buttons[i].disabled = not game.expedition_choice_affordable(exp_choice_data[i])
+	if exp_advance != null and exp_advance_cost:
+		exp_advance.disabled = game.food < game.expedition_step_cost()
+	if exp_start != null:
+		exp_start.disabled = game.food < game.expedition_step_cost()
+
+func _clear_exp_card() -> void:
+	for c in exp_card.get_children():
+		exp_card.remove_child(c)
+		c.queue_free()
+	exp_choice_buttons.clear()
+	exp_choice_data.clear()
+	exp_advance = null
+	exp_advance_cost = false
+	exp_start = null
+
+func _rebuild_exp_card() -> void:
+	_clear_exp_card()
+
+	if game.expedition_active:
+		var node := game.expedition_node_data()
+		var ev: Dictionary = node.get("event", {})
+		var title := str(ev.get("title", "路 上"))
+		exp_card.add_child(_label(title, 15, Color("#dcc9a4")))
+		exp_card.add_child(_label("第 %d 程 / 共 %d 程" % [game.expedition_node, game.expedition_nodes().size() - 1], 9, FAINT))
+		exp_card.add_child(_hline(Color("#4a3d2b")))
+
+		if not game.expedition_resolved:
+			for line in ev.get("lines", []):
+				var l := _label(str(line), 11, Color("#a99c85"))
+				l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+				l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				exp_card.add_child(l)
+			exp_card.add_child(_hline(Color("#3b3122")))
+			var choices: Array = ev.get("choices", [])
+			for i in choices.size():
+				var ch: Dictionary = choices[i]
+				var b := _make_button("%s　%s" % [str(ch.get("text", "")), str(ch.get("hint", ""))], 10)
+				b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+				b.custom_minimum_size = Vector2(0, 36)
+				b.pressed.connect(_on_exp_choice.bind(i))
+				exp_card.add_child(b)
+				exp_choice_buttons.append(b)
+				exp_choice_data.append(ch)
+		else:
+			var res := _label(game.expedition_result, 11, Color("#d8c19a"))
+			res.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			res.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			exp_card.add_child(res)
+			exp_card.add_child(_vspacer())
+			if game.expedition_at_end():
+				exp_advance = _make_button("回 师", 12)
+				exp_advance.pressed.connect(_on_exp_finish)
+			else:
+				exp_advance = _make_button("继续深入 · -%d 食物" % int(game.expedition_step_cost()), 12)
+				exp_advance_cost = true
+				exp_advance.pressed.connect(_on_exp_advance)
+			exp_card.add_child(exp_advance)
+			var retreat := _make_button("撤 退", 10)
+			retreat.pressed.connect(_on_exp_retreat)
+			exp_card.add_child(retreat)
+	else:
+		var heading := "归 来" if game.expedition_last_result != "" else "出 征"
+		exp_card.add_child(_label(heading, 15, Color("#dcc9a4")))
+		exp_card.add_child(_hline(Color("#4a3d2b")))
+		var lines: Array[String] = []
+		if game.expedition_last_result != "":
+			lines.append(game.expedition_last_result)
+		else:
+			lines.append("城门外的雪还没化。佛雷德在等你的命令。")
+			lines.append("狼群下了山，谷里的民兵挡不住。")
+			lines.append("沿着后山走，能找到狼王的巢。")
+		for line in lines:
+			var l := _label(line, 11, Color("#a99c85"))
+			l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			exp_card.add_child(l)
+		if game.expedition_last_result == "":
+			exp_card.add_child(_hline(Color("#3b3122")))
+			exp_card.add_child(_label("任 务", 9, GOLD_DIM))
+			for task in ["找到狼王的巢", "取回梅隆家的遗物", "把佛雷德活着带回来"]:
+				exp_card.add_child(_label("· " + task, 10, TEXT_DIM))
+		exp_card.add_child(_vspacer())
+		exp_start = _make_button("出 发 · -%d 食物" % int(game.expedition_step_cost()), 12)
+		exp_start.pressed.connect(_on_exp_start)
+		exp_card.add_child(exp_start)
+		var back := _make_button("返回城堡", 10)
+		back.pressed.connect(_on_exp_back)
+		exp_card.add_child(back)
+
+func _on_exp_start() -> void:
+	game.start_expedition()
+	exp_stamp = ""
+
+func _on_exp_choice(index: int) -> void:
+	game.expedition_choose(index)
+	exp_stamp = ""
+
+func _on_exp_advance() -> void:
+	game.expedition_advance()
+	exp_stamp = ""
+
+func _on_exp_retreat() -> void:
+	game.retreat_expedition()
+	exp_stamp = ""
+
+func _on_exp_finish() -> void:
+	game.finish_expedition()
+	exp_stamp = ""
+
+func _on_exp_back() -> void:
+	_show_view("castle")
+
 func _build_skill_row(s: Dictionary) -> Control:
 	var id := str(s["id"])
 	var row := Control.new()
@@ -1363,6 +1601,8 @@ func _refresh() -> void:
 			_refresh_training(net)
 		"hunt":
 			_refresh_hunt(net)
+		"expedition":
+			_refresh_expedition(net)
 
 func _refresh_castle(net: float) -> void:
 	var arts := 0
@@ -1390,7 +1630,8 @@ func _refresh_castle(net: float) -> void:
 
 	var gate: Dictionary = room_nodes["gate"]
 	gate["foot_l"].text = "黑水沼地"
-	gate["foot_r"].text = "未开放"
+	gate["foot_r"].text = "行军中" if game.expedition_active else "可出征"
+	gate["foot_r"].add_theme_color_override("font_color", MOSS if game.expedition_active else GOLD)
 
 	goal_count.text = "%d / 5" % arts
 	goal_bar.value = arts * 20.0
@@ -1544,18 +1785,22 @@ func _refresh_hints() -> void:
 		training_hint.add_theme_color_override("font_color", GOLD if text != "" else FAINT)
 		if training_foot_left != null:
 			training_foot_left.text = "净额 %+.2f / 秒 · 断粮则修习几近停滞" % (-game.total_drain() + game.produce)
-	else:
+	elif view == "hunt":
 		hunt_hint.text = text if text != "" else "扩建消耗存粮，产出立刻生效 · 上限 LV.10"
 		hunt_hint.add_theme_color_override("font_color", GOLD if text != "" else FAINT)
+	else:
+		exp_hint.text = text if text != "" else "每程消耗 20 食物 · 事件处理完才能继续"
+		exp_hint.add_theme_color_override("font_color", GOLD if text != "" else FAINT)
 
 func _show_view(name: String) -> void:
 	view = name
 	castle_view.visible = name == "castle"
 	training_view.visible = name == "training"
 	hunt_view.visible = name == "hunt"
+	expedition_view.visible = name == "expedition"
 	for id in nav_nodes.keys():
 		var n: Dictionary = nav_nodes[id]
-		var on: bool = (id == "castle" and (name == "castle" or name == "hunt")) or (id == "training" and name == "training")
+		var on: bool = (id == "castle" and (name == "castle" or name == "hunt")) or (id == "training" and name == "training") or (id == "expedition" and name == "expedition")
 		n["bar"].visible = on
 		n["label"].add_theme_color_override("font_color", GOLD_HI if on else DIM)
 		var ic = n["icon"]
@@ -1583,7 +1828,7 @@ func _on_room_input(event: InputEvent, id: String) -> void:
 		elif id == "barracks":
 			_notice("兵营里只有三张空铺。")
 		elif id == "gate":
-			_notice("城门紧锁。出征还没开。")
+			_show_view("expedition")
 		else:
 			_notice("空地长满荒草。营造还没开。")
 		get_viewport().set_input_as_handled()
@@ -1608,7 +1853,7 @@ func _on_nav_input(event: InputEvent, id: String) -> void:
 			"training":
 				_show_view("training")
 			"expedition":
-				_notice("城门还没开。")
+				_show_view("expedition")
 			"heroes":
 				_notice("还没有值得记下名字的人。")
 			_:
@@ -1620,7 +1865,7 @@ func _on_nav_hover(id: String, entered: bool) -> void:
 	if n.is_empty():
 		return
 	n["hover"] = entered
-	var on := (id == "castle" and (view == "castle" or view == "hunt")) or (id == "training" and view == "training")
+	var on := (id == "castle" and (view == "castle" or view == "hunt")) or (id == "training" and view == "training") or (id == "expedition" and view == "expedition")
 	if on:
 		return
 	n["bg"].color = Color(1, 1, 1, 0.03) if entered else Color(0, 0, 0, 0)

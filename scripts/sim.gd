@@ -113,6 +113,62 @@ func _init() -> void:
 	check(absf(h2.produce - 1.20) < 0.001, "读档后产出要对")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(h.save_path))
 
+	# 9) 出征：主线「狼群」五节点、事件、铁戒、回师
+	var e = Game.new()
+	e.save_path = "user://sim_exp.json"
+	e.load_balance()
+	e.food = 200.0
+	e.silver = 0.0
+	check(e.expedition_nodes().size() == 5, "出征应有 5 个节点")
+	check(e.start_expedition(), "食物够时应能出发")
+	check(e.expedition_node == 1, "出发后应到第 1 个节点")
+	check(absf(e.food - 180.0) < 0.01, "出发应扣 20 食物，实际 %.1f" % e.food)
+	var n1: Dictionary = e.expedition_node_data()
+	var c1: Array = n1["event"]["choices"]
+	check(c1.size() == 3, "事件应有三选一")
+	check(not e.expedition_choice_affordable({"effects": {"silver": -8}}), "银币不足时不该能付银币")
+	check(not e.expedition_choice_affordable({"effects": {"food": -9999}}), "食物不足时不该能选")
+	check(e.expedition_choice_affordable({"effects": {"food": -1}}), "食物够时应能选")
+	e.rng.seed = 7
+	e.expedition_choose(1)
+	check(e.expedition_resolved, "选完应标记已处理")
+	check(e.expedition_result != "", "选完应有结果文本")
+	var f_before: float = e.food
+	check(e.expedition_advance(), "处理完应能继续深入")
+	check(e.expedition_node == 2, "应到第 2 个节点")
+	check(e.food <= f_before - 20.0 + 0.01, "深入应扣 20 食物")
+	e.expedition_choose(1)
+	check(e.expedition_resolved, "狼王坡事件应能处理")
+	check(e.expedition_advance(), "应能到狼穴")
+	e.expedition_choose(0)
+	check(e.story_flags.has("ring"), "取铁戒应记下 flag")
+	check(e.silver >= 327.0, "取铁戒应得 327 银币，实际 %.0f" % e.silver)
+	check(e.expedition_advance(), "应能到魔铠")
+	var armor_choices: Array = e.expedition_node_data()["event"]["choices"]
+	check(e.expedition_choice_affordable(armor_choices[1]), "有铁戒时才能举戒")
+	e.expedition_choose(1)
+	check(e.expedition_at_end(), "魔铠应是最后一个节点")
+	e.finish_expedition()
+	check(not e.expedition_active, "回师后应结束出征")
+	check(e.expedition_last_result != "", "回师应保留战报")
+	print("出征：五节点跑通，取铁戒得 %d 银币，回师正常" % int(e.silver))
+	e.save_game()
+	var e2 = Game.new()
+	e2.save_path = "user://sim_exp.json"
+	e2.load_balance()
+	e2.load_game()
+	check(not e2.expedition_active, "出征状态要存回来")
+	check(e2.story_flags.has("ring"), "剧情 flag 要存回来")
+	check(absf(e2.silver - e.silver) < 0.01, "银币要存回来")
+	var e3 = Game.new()
+	e3.save_path = "user://sim_exp2.json"
+	e3.load_balance()
+	e3.start_expedition()
+	e3.retreat_expedition()
+	check(not e3.expedition_active, "撤退应结束出征")
+	check(e3.expedition_last_result != "", "撤退应留战报")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(e.save_path))
+
 	if failed:
 		printerr("有检查没过")
 		quit(1)

@@ -23,6 +23,14 @@ var penalty := 0.5
 var day := 1
 var day_time := 0.0
 var log_entries: Array[Dictionary] = []
+var expedition_data := {}
+var expedition_active := false
+var expedition_node := 0
+var expedition_resolved := false
+var expedition_result := ""
+var expedition_last_result := ""
+var story_flags := {}
+var rng := RandomNumberGenerator.new()
 var buildings := {
 	"training": 1,
 	"hunt": 1,
@@ -65,6 +73,134 @@ func load_balance(path := "res://balance.json") -> void:
 		})
 	if focus == "" and not skills.is_empty():
 		focus = skills[0]["id"]
+	load_expedition()
+
+func load_expedition(path := "res://data/expedition.json") -> void:
+	var text := FileAccess.get_file_as_string(path)
+	if text.is_empty():
+		push_error("读不到 expedition.json")
+		return
+	var data = JSON.parse_string(text)
+	if data is Dictionary:
+		expedition_data = data
+	rng.randomize()
+
+func expedition_nodes() -> Array:
+	return expedition_data.get("nodes", [])
+
+func expedition_step_cost() -> float:
+	return float(expedition_data.get("step_cost", 20.0))
+
+func expedition_node_data(index := -1) -> Dictionary:
+	var nodes := expedition_nodes()
+	var i := expedition_node if index < 0 else index
+	if i < 0 or i >= nodes.size():
+		return {}
+	return nodes[i]
+
+func expedition_can_start() -> bool:
+	return not expedition_active and food >= expedition_step_cost()
+
+func expedition_at_end() -> bool:
+	return expedition_node >= expedition_nodes().size() - 1
+
+func start_expedition() -> bool:
+	if expedition_active or food < expedition_step_cost():
+		return false
+	food -= expedition_step_cost()
+	expedition_active = true
+	expedition_node = 1
+	expedition_resolved = false
+	expedition_result = ""
+	expedition_last_result = ""
+	add_log("你带着佛雷德出了城门，往山里去了。")
+	save_game()
+	return true
+
+func expedition_advance() -> bool:
+	if not expedition_active or not expedition_resolved:
+		return false
+	if expedition_at_end() or food < expedition_step_cost():
+		return false
+	food -= expedition_step_cost()
+	expedition_node += 1
+	expedition_resolved = false
+	expedition_result = ""
+	save_game()
+	return true
+
+func expedition_choice_affordable(choice: Dictionary) -> bool:
+	if choice.has("require") and not story_flags.has(str(choice["require"])):
+		return false
+	var branch: Dictionary = choice
+	if choice.has("chance"):
+		branch = choice.get("success", {})
+	var eff: Dictionary = branch.get("effects", {})
+	if float(eff.get("food", 0.0)) < 0.0 and food + float(eff.get("food", 0.0)) < 0.0:
+		return false
+	if float(eff.get("silver", 0.0)) < 0.0 and silver + float(eff.get("silver", 0.0)) < 0.0:
+		return false
+	return true
+
+func expedition_choose(index: int) -> void:
+	if not expedition_active or expedition_resolved:
+		return
+	var node := expedition_node_data()
+	var ev: Dictionary = node.get("event", {})
+	var choices: Array = ev.get("choices", [])
+	if index < 0 or index >= choices.size():
+		return
+	var choice: Dictionary = choices[index]
+	if not expedition_choice_affordable(choice):
+		return
+	var branch: Dictionary = choice
+	if choice.has("chance"):
+		branch = choice["success"] if rng.randf() < float(choice["chance"]) else choice["failure"]
+	var eff: Dictionary = branch.get("effects", {})
+	apply_effects(eff)
+	expedition_result = str(branch.get("result", ""))
+	expedition_resolved = true
+	if bool(eff.get("retreat", false)):
+		_end_expedition()
+	else:
+		add_log(expedition_result)
+	save_game()
+
+func finish_expedition() -> void:
+	if not expedition_active:
+		return
+	_end_expedition()
+
+func retreat_expedition() -> void:
+	if not expedition_active:
+		return
+	expedition_last_result = "你带着佛雷德撤回了黑水谷。"
+	_end_expedition()
+
+func _end_expedition() -> void:
+	expedition_last_result = expedition_result if expedition_result != "" else expedition_last_result
+	expedition_result = ""
+	expedition_active = false
+	expedition_node = 0
+	expedition_resolved = false
+	add_log(expedition_last_result)
+	save_game()
+
+func apply_effects(effects: Dictionary) -> void:
+	food = maxf(0.0, food + float(effects.get("food", 0.0)))
+	silver = maxf(0.0, silver + float(effects.get("silver", 0.0)))
+	wood = maxf(0.0, wood + float(effects.get("wood", 0.0)))
+	ore = maxf(0.0, ore + float(effects.get("ore", 0.0)))
+	var skill_eff = effects.get("skill", {})
+	if skill_eff is Dictionary:
+		for id in skill_eff.keys():
+			var s := find(str(id))
+			if not s.is_empty() and s["unlocked"] and not maxed(s):
+				s["progress"] += float(skill_eff[id])
+				advance(s)
+	var flag := str(effects.get("flag", ""))
+	if flag != "":
+		story_flags[flag] = true
 
 func find(id: String) -> Dictionary:
 	for s in skills:
@@ -204,6 +340,12 @@ func save_game() -> void:
 		"food": food, "silver": silver, "wood": wood, "ore": ore,
 		"focus": focus, "day": day, "day_time": day_time,
 		"buildings": buildings, "log": log_entries, "skills": {},
+		"expedition": {
+			"active": expedition_active, "node": expedition_node,
+			"resolved": expedition_resolved, "result": expedition_result,
+			"last": expedition_last_result,
+		},
+		"flags": story_flags,
 	}
 	for s in skills:
 		data["skills"][s["id"]] = {"tier": s["tier"], "progress": s["progress"]}
@@ -241,6 +383,19 @@ func load_game() -> void:
 				log_entries.append({"day": int(entry.get("day", 1)), "text": str(entry.get("text", ""))})
 	if log_entries.is_empty():
 		seed_log()
+	var saved_exp = data.get("expedition", null)
+	if saved_exp is Dictionary:
+		expedition_active = bool(saved_exp.get("active", false))
+		expedition_node = int(saved_exp.get("node", 0))
+		expedition_resolved = bool(saved_exp.get("resolved", false))
+		expedition_result = str(saved_exp.get("result", ""))
+		expedition_last_result = str(saved_exp.get("last", ""))
+	story_flags.clear()
+	var saved_flags = data.get("flags", null)
+	if saved_flags is Dictionary:
+		for k in saved_flags.keys():
+			if bool(saved_flags[k]):
+				story_flags[str(k)] = true
 	var saved: Dictionary = data.get("skills", {})
 	for s in skills:
 		var one = saved.get(s["id"], null)
@@ -257,4 +412,10 @@ func reset() -> void:
 	recalc_produce()
 	day = 1
 	day_time = 0.0
+	expedition_active = false
+	expedition_node = 0
+	expedition_resolved = false
+	expedition_result = ""
+	expedition_last_result = ""
+	story_flags.clear()
 	seed_log()

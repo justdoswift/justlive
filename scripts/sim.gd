@@ -12,7 +12,7 @@ func _init() -> void:
 	g.load_balance()
 	g.focus = "archery"
 
-	# 1) 一阶：产出略高于消耗，跑 60 秒数字要对得上
+	# 1) 一阶：五艺全开就吃紧，猎场 LV.1 喂不饱，得先扩建
 	var food0: float = g.food
 	var expected: float = g.produce - g.total_drain()
 	for i in 60:
@@ -21,7 +21,13 @@ func _init() -> void:
 	print("一阶 60s：食物 %.1f → %.1f（每秒 %+.3f），箭术 %.0f" % [food0, g.food, expected, arch["progress"]])
 	check(absf((g.food - food0) - expected * 60.0) < 0.5, "食物收支对不上：预期 %+.3f/秒" % expected)
 	check(arch["progress"] > 0.0, "专注的技能要涨")
-	check(expected > 0.0, "一阶不该一上来就缺粮")
+	check(expected < 0.0, "一阶五艺全开就该缺粮，实际 %+.3f/秒" % expected)
+	g.food = 1000.0
+	g.upgrade_hunt()
+	g.upgrade_hunt()
+	var net_after: float = g.produce - g.total_drain()
+	print("猎场扩到 LV.3：净额 %+.3f/秒" % net_after)
+	check(net_after > 0.0, "扩建两级后要能转正，实际 %+.3f" % net_after)
 
 	# 1b) 手动点击：一次 +1，跨过上限会升阶
 	var before: float = arch["progress"]
@@ -31,6 +37,30 @@ func _init() -> void:
 	g.train("archery")
 	check(absf(arch["progress"] - (before + 3.0)) < 0.001, "点三次要 +3")
 	print("手动点击 3 次：%.0f → %.0f" % [before, arch["progress"]])
+
+	# 6b) 停练：不涨也不吃粮，点一下就恢复
+	var sword := g.find("sword")
+	var drain_before: float = g.total_drain()
+	var sword_prog: float = sword["progress"]
+	g.set_paused("sword", true)
+	check(g.speed(sword) == 0.0, "停练后不该再涨")
+	check(g.total_drain() < drain_before, "停练后消耗要降")
+	var drain_paused: float = g.total_drain()
+	for i in 10:
+		g.tick(1.0)
+	check(absf(sword["progress"] - sword_prog) < 0.001, "停练期间熟练度不该动")
+	g.train("sword")
+	check(not sword["paused"], "点一下要恢复修习")
+	check(g.speed(sword) > 0.0, "恢复后要重新涨")
+	print("停练：消耗 %.3f → %.3f，恢复后正常" % [drain_before, drain_paused])
+
+	# 6c) 专注的技能满阶后，其余技能不该继续吃惩罚
+	var focus_dummy := g.find("riding")
+	focus_dummy["tier"] = focus_dummy["tiers"].size()
+	g.focus = "riding"
+	check(absf(g.speed(g.find("brawl")) - float(g.find("brawl")["rate"])) < 0.001, "专注满阶后其余技能应回到 1.0 倍")
+	focus_dummy["tier"] = 0
+	g.focus = "archery"
 
 	# 2) 五艺没满时呼吸法不出现
 	check(not g.find("breathing")["unlocked"], "五艺没满之前不该解锁")
@@ -169,12 +199,49 @@ func _init() -> void:
 	check(e3.expedition_last_result != "", "撤退应留战报")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(e.save_path))
 
+	# 10) 离线结算：3 小时按实际算，超过 8 小时按 8 小时封顶
+	var o = Game.new()
+	o.save_path = "user://sim_offline.json"
+	o.load_balance()
+	o.seed_log()
+	o.focus = "archery"
+	o.food = 5000.0
+	o.save_game()
+	_patch_saved_at(o.save_path, 3.0 * 3600.0)
+	var o2 = Game.new()
+	o2.save_path = "user://sim_offline.json"
+	o2.load_balance()
+	o2.load_game()
+	var rep: Dictionary = o2.offline_report
+	print("离线 3 小时：食物 %+.0f，%s" % [float(rep.get("food", 0.0)), str(rep.get("gains", {}))])
+	check(absf(float(rep.get("elapsed", 0.0)) - 3.0 * 3600.0) < 1.0, "离线时长应按实际算")
+	check(not bool(rep.get("capped", false)), "3 小时不该触发上限")
+	check(o2.rank(o2.find("archery")) > 0.0, "离线要涨熟练度")
+
+	_patch_saved_at(o.save_path, 30.0 * 3600.0)
+	var o3 = Game.new()
+	o3.save_path = "user://sim_offline.json"
+	o3.load_balance()
+	o3.load_game()
+	print("离线 30 小时：按 %.0f 小时结算" % (float(o3.offline_report.get("elapsed", 0.0)) / 3600.0))
+	check(absf(float(o3.offline_report.get("elapsed", 0.0)) - 8.0 * 3600.0) < 1.0, "超过 8 小时要按 8 小时算")
+	check(bool(o3.offline_report.get("capped", false)), "要标记触发上限")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(o.save_path))
+
 	if failed:
 		printerr("有检查没过")
 		quit(1)
 	else:
 		print("全部通过")
 		quit(0)
+
+## 把存档里的 saved_at 往前拨，模拟「关掉很久」。
+func _patch_saved_at(path: String, seconds_ago: float) -> void:
+	var raw = JSON.parse_string(FileAccess.get_file_as_string(path))
+	raw["saved_at"] = Time.get_unix_time_from_system() - seconds_ago
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string(JSON.stringify(raw))
+	f.close()
 
 func check(ok: bool, msg: String) -> void:
 	if ok:

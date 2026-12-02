@@ -3,6 +3,9 @@
   "food_per_sec": 0.12,
   "focus_boost": 2.5,
   "focus_penalty": 0.5,
+  "drain_coeff": 0.04,
+  "offline_hours": 8,
+  "offline_efficiency": 0.7,
   "skills": [
     { "id": "archery",  "name": "箭术",   "rate": 8.0, "weight": 1.0, "tiers": [10000] },
     { "id": "sword",    "name": "基础剑术", "rate": 8.0, "weight": 1.0, "tiers": [10000] },

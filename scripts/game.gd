@@ -20,6 +20,11 @@ var focus := ""
 var starved := false
 var boost := 2.5
 var penalty := 0.5
+var drain_coeff := 0.04
+var offline_hours := 8.0
+var offline_efficiency := 0.7
+var saved_at := 0.0
+var offline_report := {}
 var day := 1
 var day_time := 0.0
 var log_entries: Array[Dictionary] = []
@@ -54,6 +59,9 @@ func load_balance(path := "res://balance.json") -> void:
 	produce = base_produce * float(buildings.get("hunt", 1))
 	boost = float(data.get("focus_boost", 2.5))
 	penalty = float(data.get("focus_penalty", 0.5))
+	drain_coeff = float(data.get("drain_coeff", 0.04))
+	offline_hours = float(data.get("offline_hours", 8.0))
+	offline_efficiency = float(data.get("offline_efficiency", 0.7))
 	skills.clear()
 	for s in data["skills"]:
 		var tiers: Array = []
@@ -67,6 +75,7 @@ func load_balance(path := "res://balance.json") -> void:
 			"tiers": tiers,
 			"tier": 0,
 			"progress": 0.0,
+			"paused": false,
 			"unlocked": s.get("unlock") == null,
 			"effect": str(s.get("effect", "")),
 			"unlock": s.get("unlock", null),
@@ -215,19 +224,22 @@ func cap(s: Dictionary) -> float:
 	return 0.0 if maxed(s) else s["tiers"][s["tier"]]
 
 func speed(s: Dictionary) -> float:
-	if not s["unlocked"] or maxed(s):
+	if not s["unlocked"] or maxed(s) or s["paused"]:
 		return 0.0
-	var mult: float = boost if s["id"] == focus else penalty
+	# 专注的技能满阶或停练了，其余技能不再吃惩罚
+	var f := find(focus)
+	var focus_live: bool = not f.is_empty() and not maxed(f) and not f["paused"]
+	var mult: float = boost if s["id"] == focus else (penalty if focus_live else 1.0)
 	if starved:
 		mult *= STARVE_SPEED
 	return s["rate"] * mult
 
-## 每秒消耗的食物：阶位越高越能吃。
+## 每秒消耗的食物：阶位越高越能吃。停练的技能不练也不吃。
 func drain(s: Dictionary) -> float:
-	if not s["unlocked"] or maxed(s):
+	if not s["unlocked"] or maxed(s) or s["paused"]:
 		return 0.0
 	var tier: float = s["tier"] + 1
-	return 0.02 * pow(tier, 3.0) * s["weight"]
+	return drain_coeff * tier * tier * s["weight"]
 
 func total_drain() -> float:
 	var sum := 0.0
@@ -235,13 +247,30 @@ func total_drain() -> float:
 		sum += drain(s)
 	return sum
 
-## 手动点击：一次加一点，前期靠这个攒参与感。
+## 手动点击：一次加一点，前期靠这个攒参与感。停练中点了就重新开始练。
 func train(id: String) -> void:
 	var s := find(id)
 	if s.is_empty() or not s["unlocked"] or maxed(s):
 		return
+	s["paused"] = false
 	s["progress"] += 1.0
 	advance(s)
+
+## 停练：不再涨熟练度，也不再吃粮。
+func set_paused(id: String, on: bool) -> void:
+	var s := find(id)
+	if s.is_empty() or not s["unlocked"] or maxed(s) or bool(s["paused"]) == on:
+		return
+	s["paused"] = on
+	add_log("「%s」%s。" % [s["name"], "停练，省下口粮" if on else "重新开始修习"])
+	save_game()
+
+## 累计熟练度：跨阶之后也能衡量总进度（离线结算用）。
+func rank(s: Dictionary) -> float:
+	var sum := 0.0
+	for i in int(s["tier"]):
+		sum += float(s["tiers"][i])
+	return sum + float(s["progress"])
 
 ## 跨过当前阶位上限就升阶，可能连升。
 func advance(s: Dictionary) -> void:
@@ -340,6 +369,7 @@ func save_game() -> void:
 		"food": food, "silver": silver, "wood": wood, "ore": ore,
 		"focus": focus, "day": day, "day_time": day_time,
 		"buildings": buildings, "log": log_entries, "skills": {},
+		"saved_at": Time.get_unix_time_from_system(),
 		"expedition": {
 			"active": expedition_active, "node": expedition_node,
 			"resolved": expedition_resolved, "result": expedition_result,
@@ -348,7 +378,7 @@ func save_game() -> void:
 		"flags": story_flags,
 	}
 	for s in skills:
-		data["skills"][s["id"]] = {"tier": s["tier"], "progress": s["progress"]}
+		data["skills"][s["id"]] = {"tier": s["tier"], "progress": s["progress"], "paused": s["paused"]}
 	var f := FileAccess.open(save_path, FileAccess.WRITE)
 	if f == null:
 		push_error("存档写不了")
@@ -402,7 +432,44 @@ func load_game() -> void:
 		if one is Dictionary:
 			s["tier"] = int(one.get("tier", 0))
 			s["progress"] = float(one.get("progress", 0.0))
+			s["paused"] = bool(one.get("paused", false))
+	saved_at = float(data.get("saved_at", 0.0))
+	if saved_at > 0.0:
+		settle_offline(Time.get_unix_time_from_system() - saved_at)
 	unlock_all()
+
+## 关掉再回来：按 8 小时上限、70% 效率把这段时间跑一遍。
+## 直接走 tick()，断粮、升阶、解锁都跟在线时一样。
+func settle_offline(elapsed: float) -> void:
+	offline_report = {}
+	if elapsed < 60.0:
+		return
+	var capped := minf(elapsed, offline_hours * 3600.0)
+	var total := capped * offline_efficiency
+	if total < 30.0:
+		return
+	var before := {}
+	for s in skills:
+		before[s["id"]] = rank(s)
+	var food_before := food
+	var t := 0.0
+	while t < total:
+		var dt: float = minf(60.0, total - t)
+		tick(dt)
+		t += dt
+	var gains := {}
+	for s in skills:
+		var d: float = rank(s) - float(before[s["id"]])
+		if d >= 1.0:
+			gains[str(s["name"])] = d
+	offline_report = {
+		"elapsed": capped,
+		"capped": elapsed > offline_hours * 3600.0,
+		"food": food - food_before,
+		"gains": gains,
+	}
+	if not gains.is_empty() or absf(food - food_before) >= 1.0:
+		add_log("你离开的这段时间，谷里没出乱子。")
 
 func reset() -> void:
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(save_path))
@@ -412,6 +479,8 @@ func reset() -> void:
 	recalc_produce()
 	day = 1
 	day_time = 0.0
+	saved_at = 0.0
+	offline_report = {}
 	expedition_active = false
 	expedition_node = 0
 	expedition_resolved = false
